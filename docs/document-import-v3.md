@@ -19,10 +19,22 @@ content, or patient data is written to application logs.
 
 All request and response JSON objects are closed. Lists use the M03 page and
 page_size syntax and response keys. HEAD returns the corresponding GET status
-and headers without a body; OPTIONS is subject to the same authentication and
-patient authorization. OpenAPI exposes only the methods listed in the table;
-contract tests assert the complete method set for each import route. Binary responses use a fixed attachment filename,
-validated content type, nosniff, private/no-store and no redirect.
+and headers without a body. Ordinary OPTIONS is subject to the same authentication
+and patient authorization. OpenAPI exposes only the methods listed in the table.
+Binary responses use a fixed attachment filename, validated content type,
+nosniff, private/no-store and no redirect.
+
+## Browser origins
+
+For browser clients on a separate origin, list each permitted frontend origin
+(scheme, host and optional port) in the API's `CORS_ALLOWED_ORIGINS` JSON array.
+The import routes use exact matches. Origin regexes and wildcard access do not
+grant access to these routes. Browser preflight OPTIONS responses are empty and
+advertise the individual route's methods. They permit `Authorization`,
+`Content-Type`, `Idempotency-Key` and `If-Match` and make no patient or draft
+lookup. Send the Bearer token and the required headers with the actual request.
+Approved origins can read `Retry-After` in any response that carries it,
+including errors. No cookie credentials are needed.
 
 ## Closed payloads
 

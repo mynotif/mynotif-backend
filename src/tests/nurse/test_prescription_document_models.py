@@ -1,7 +1,6 @@
 import sys
 import uuid
 from datetime import date, timedelta
-from importlib import import_module
 from types import ModuleType
 
 import pytest
@@ -11,13 +10,13 @@ from django.db.migrations.executor import MigrationExecutor
 from django.test import override_settings
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
-from rest_framework.exceptions import APIException, UnsupportedMediaType
-from rest_framework.response import Response
+from rest_framework.exceptions import APIException, Throttled, UnsupportedMediaType
 from rest_framework.test import APIClient
 
 from nurse.models import (
     DocumentImport,
     DocumentImportAttempt,
+    Nurse,
     Patient,
     Prescription,
     PrescriptionDocumentAsset,
@@ -280,82 +279,131 @@ def test_v3_exception_preserves_only_allowlisted_contract_codes(
     assert response.data == {"code": code, "message": message, "fields": {}}
 
 
+_WEB_ORIGIN = "https://synthetic.invalid"
+_IMPORTS = "/api/v3/patients/1/document-imports/"
+_DRAFT = _IMPORTS + "00000000-0000-0000-0000-000000000001/"
+
+
 @pytest.mark.parametrize(
-    ("path", "requested_method", "allowed_methods"),
+    ("path", "method", "business_header", "allowed_methods"),
     [
-        (
-            "/api/v3/patients/1/document-imports/",
-            "GET",
-            "GET, HEAD, POST, OPTIONS",
-        ),
-        (
-            "/api/v3/patients/1/document-imports/",
-            "POST",
-            "GET, HEAD, POST, OPTIONS",
-        ),
-        (
-            "/api/v3/patients/1/document-imports/00000000-0000-0000-0000-000000000001/",
-            "PATCH",
-            "GET, HEAD, PATCH, DELETE, OPTIONS",
-        ),
-        (
-            (
-                "/api/v3/patients/1/document-imports/"
-                "00000000-0000-0000-0000-000000000001/confirmation/"
-            ),
-            "HEAD",
-            "HEAD, PUT, OPTIONS",
-        ),
+        (_IMPORTS, "GET", "", "GET, HEAD, POST, OPTIONS"),
+        (_IMPORTS, "POST", "Idempotency-Key", "GET, HEAD, POST, OPTIONS"),
+        (_DRAFT, "PATCH", "If-Match", "GET, HEAD, PATCH, DELETE, OPTIONS"),
+        (_DRAFT, "DELETE", "", "GET, HEAD, PATCH, DELETE, OPTIONS"),
+        (_DRAFT + "confirmation/", "PUT", "", "PUT, OPTIONS"),
     ],
 )
-def test_v3_cors_preflight_requires_auth_and_advertises_route_methods(
-    path, requested_method, allowed_methods, document_records, monkeypatch
+@override_settings(CORS_ALLOWED_ORIGINS=[_WEB_ORIGIN])
+def test_v3_import_preflight_advertises_route_methods_without_object_lookup(
+    path, method, business_header, allowed_methods, django_assert_num_queries
 ):
-    owner, patient, _, operation = document_records
-    from nurse.models import Nurse
+    requested_headers = ", ".join(filter(None, ("Authorization", business_header)))
+    with django_assert_num_queries(0):
+        response = APIClient().options(
+            path,
+            HTTP_ORIGIN=_WEB_ORIGIN,
+            HTTP_ACCESS_CONTROL_REQUEST_METHOD=method,
+            HTTP_ACCESS_CONTROL_REQUEST_HEADERS=requested_headers,
+        )
 
+    assert response.status_code == 200
+    assert response.content == b""
+    assert response["Access-Control-Allow-Origin"] == _WEB_ORIGIN
+    assert response["Access-Control-Allow-Methods"] == allowed_methods
+    headers = set(response["Access-Control-Allow-Headers"].lower().split(", "))
+    assert {"authorization", "content-type", "idempotency-key", "if-match"} <= headers
+    assert "Access-Control-Allow-Credentials" not in response
+    assert "origin" in response["Vary"].lower()
+    assert response["Cache-Control"] == "private, no-store"
+
+
+@pytest.mark.parametrize(
+    ("path", "origin", "method", "header"),
+    [
+        (_IMPORTS, "https://unknown.invalid", "POST", "Idempotency-Key"),
+        (_IMPORTS, "https://preview.synthetic.invalid", "POST", "Idempotency-Key"),
+        (_IMPORTS, _WEB_ORIGIN, "PATCH", "If-Match"),
+        (_IMPORTS, _WEB_ORIGIN, "POST", "X-Unapproved-Header"),
+        (_DRAFT + "confirmation/", _WEB_ORIGIN, "HEAD", "Authorization"),
+    ],
+)
+@override_settings(
+    CORS_ALLOWED_ORIGINS=[_WEB_ORIGIN],
+    CORS_ALLOWED_ORIGIN_REGEXES=[r"^https://preview[.]synthetic[.]invalid$"],
+)
+def test_v3_import_preflight_refuses_unknown_origin_method_or_header(
+    path, origin, method, header
+):
+    response = APIClient().options(
+        path,
+        HTTP_ORIGIN=origin,
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD=method,
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS=header,
+    )
+
+    assert "Access-Control-Allow-Origin" not in response
+    assert "origin" in response["Vary"].lower()
+
+
+@override_settings(CORS_ALLOWED_ORIGINS=[_WEB_ORIGIN])
+def test_v3_import_cors_preserves_real_request_authorization_and_privacy(
+    document_records, monkeypatch
+):
+    owner, patient, _, _ = document_records
     nurse = Nurse.objects.create(user=owner)
     nurse.patients.add(patient)
-    path = path.replace("/patients/1/", f"/patients/{patient.pk}/")
-    path = path.replace(
-        "00000000-0000-0000-0000-000000000001", str(operation.import_uuid)
+    path = _IMPORTS.replace("/patients/1/", f"/patients/{patient.pk}/")
+    foreign = Patient.objects.create(firstname="Synthetic", lastname="Foreign")
+    foreign_path = _IMPORTS.replace("/patients/1/", f"/patients/{foreign.pk}/")
+    client = APIClient()
+
+    for response in (
+        client.options(path, HTTP_ORIGIN=_WEB_ORIGIN),
+        client.get(path, HTTP_ORIGIN=_WEB_ORIGIN),
+    ):
+        assert response.status_code == 401
+        assert response["WWW-Authenticate"] == "Bearer"
+        assert response["Access-Control-Allow-Origin"] == _WEB_ORIGIN
+
+    client.force_authenticate(owner)
+    assert client.options(path, HTTP_ORIGIN=_WEB_ORIGIN).status_code == 200
+    assert client.options(foreign_path, HTTP_ORIGIN=_WEB_ORIGIN).status_code == 404
+    for url, status_code in ((path, 200), (foreign_path, 404)):
+        response = client.get(url, HTTP_ORIGIN=_WEB_ORIGIN)
+        assert response.status_code == status_code
+        assert response["Access-Control-Allow-Origin"] == _WEB_ORIGIN
+        assert response["Cache-Control"] == "private, no-store"
+        assert "Access-Control-Expose-Headers" not in response
+    denied = client.get(path, HTTP_ORIGIN="https://unknown.invalid")
+    assert "Access-Control-Allow-Origin" not in denied
+
+    def throttle(request):
+        raise Throttled(wait=7)
+
+    monkeypatch.setattr("nurse.document_import_views._record_import_attempt", throttle)
+    throttled = client.post(
+        path, HTTP_ORIGIN=_WEB_ORIGIN, HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())
     )
-    # Storage-only branches deliberately have no import handler yet. Exercise
-    # dispatcher authentication/CORS with a synthetic handler there; complete
-    # import branches use their real patient/object authorization unchanged.
-    try:
-        import_module("nurse.document_import_views")
-    except ModuleNotFoundError as error:
-        assert error.name == "nurse.document_import_views"
-        module = ModuleType("nurse.document_import_views")
+    assert throttled.status_code == 429
+    assert throttled["Access-Control-Allow-Origin"] == _WEB_ORIGIN
+    assert throttled["Access-Control-Expose-Headers"].lower() == "retry-after"
+    assert throttled["Retry-After"] == "7"
+    assert throttled["Cache-Control"] == "private, no-store"
 
-        def preflight(operation_name, request, **kwargs):
-            assert request.method == "OPTIONS"
-            assert request.user == owner
-            assert kwargs["patient_id"] == patient.pk
-            return Response({"allowed_methods": allowed_methods})
 
-        module.dispatch = preflight
-        monkeypatch.setitem(sys.modules, module.__name__, module)
+@override_settings(CORS_ALLOWED_ORIGINS=[_WEB_ORIGIN])
+def test_v3_neighboring_read_retains_authenticated_options():
+    response = APIClient().options(
+        "/api/v3/patients/1/prescriptions/",
+        HTTP_ORIGIN=_WEB_ORIGIN,
+        HTTP_ACCESS_CONTROL_REQUEST_METHOD="GET",
+        HTTP_ACCESS_CONTROL_REQUEST_HEADERS="Authorization",
+    )
 
-    headers = {
-        "HTTP_ORIGIN": "https://synthetic.invalid",
-        "HTTP_ACCESS_CONTROL_REQUEST_METHOD": requested_method,
-    }
-    with override_settings(CORS_ALLOWED_ORIGINS=["https://synthetic.invalid"]):
-        unauthenticated = APIClient().options(path, **headers)
-        assert unauthenticated.status_code == 401
-        assert unauthenticated.data["code"] == "authentication_required"
-        assert unauthenticated["Access-Control-Allow-Origin"] == (
-            "https://synthetic.invalid"
-        )
-        assert requested_method in unauthenticated["Access-Control-Allow-Methods"]
-
-        authenticated = APIClient()
-        authenticated.force_authenticate(owner)
-        response = authenticated.options(path, **headers)
-        assert response.status_code == 200
-        assert response["Access-Control-Allow-Methods"] == allowed_methods
+    assert response.status_code == 401
+    assert response["Access-Control-Allow-Origin"] == _WEB_ORIGIN
+    assert "idempotency-key" not in response["Access-Control-Allow-Headers"]
 
 
 @pytest.mark.django_db(transaction=True)
