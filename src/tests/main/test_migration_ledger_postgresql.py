@@ -112,6 +112,17 @@ def assert_complete_and_stable():
     assert ledger[0][1:3] == (True, False)
 
 
+def assert_patient_read_policy(policies):
+    assert len(policies) == 1
+    assert policies[0][:4] == (
+        "nurse_nurse_patients",
+        "patient_association_owner_read",
+        "r",
+        True,
+    )
+    assert policies[0][-1] is None  # SELECT policy has no write condition.
+
+
 def test_fresh_migrations_under_ordinary_owner(ledger_schema):
     become_owner(ledger_schema)
     assert connection.introspection.table_names() == []
@@ -120,7 +131,11 @@ def test_fresh_migrations_under_ordinary_owner(ledger_schema):
     relations, policies = protection_snapshot(BUSINESS_TABLES)
     assert len(relations) == len(BUSINESS_TABLES)
     assert all(row[1:3] == (True, True) for row in relations)
-    assert policies == []
+    assert_patient_read_policy(policies)
+    MigrationExecutor(connection).migrate([("nurse", "0027_expiry_reminder_guards")])
+    assert protection_snapshot(BUSINESS_TABLES) == (relations, [])
+    migrate()
+    assert protection_snapshot(BUSINESS_TABLES) == (relations, policies)
 
 
 @pytest.fixture
@@ -160,7 +175,9 @@ def test_resume_historical_migrations_preserves_history_and_rls(historical_ledge
     migrate()
     rows_by_id = {row[0]: row for row in ledger_rows()}
     assert [rows_by_id[row[0]] for row in historical_rows] == historical_rows
-    assert protection_snapshot(BUSINESS_TABLES) == business
+    migrated_relations, migrated_policies = protection_snapshot(BUSINESS_TABLES)
+    assert migrated_relations == business[0]
+    assert_patient_read_policy(migrated_policies)
     repaired, policies = protection_snapshot(("django_migrations",))
     assert repaired[0][1:3] == (True, False)
     assert repaired[0][3:] == ledger[0][0][3:]  # Preserve ACL and ownership.

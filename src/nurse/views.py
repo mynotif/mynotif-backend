@@ -1,7 +1,9 @@
+from contextlib import contextmanager
 from datetime import timedelta
 
 from django.conf import settings
 from django.contrib.auth.models import User
+from django.db import connection, transaction
 from django.shortcuts import get_object_or_404
 from django.template.loader import render_to_string
 from django.utils import timezone
@@ -130,11 +132,35 @@ class PrivateFileURLResponseMixin:
         return response
 
 
+@contextmanager
+def _patient_read_actor(user):
+    if connection.vendor != "postgresql":
+        yield
+        return
+
+    setting = "ordopro.patient_user_id"
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SELECT current_setting(%s, true)", [setting])
+        previous = cursor.fetchone()[0]
+        cursor.execute("SELECT set_config(%s, %s, true)", [setting, str(user.pk)])
+        yield
+        # Successful nested transactions retain SET LOCAL until the outer commit.
+        cursor.execute("SELECT set_config(%s, %s, true)", [setting, previous or ""])
+
+
 class PatientViewSet(
     PrivateFileURLResponseMixin, DynamicFieldsMixin, viewsets.ModelViewSet
 ):
     queryset = Patient.objects.all()
     serializer_class = PatientSerializer
+
+    def list(self, request, *args, **kwargs):
+        with _patient_read_actor(request.user):
+            return super().list(request, *args, **kwargs)
+
+    def retrieve(self, request, *args, **kwargs):
+        with _patient_read_actor(request.user):
+            return super().retrieve(request, *args, **kwargs)
 
     def get_queryset(self):
         """Only the patients associated to the logged in nurse."""
