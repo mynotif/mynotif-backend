@@ -2,15 +2,24 @@
 
 from django.db import migrations
 
-from main.migrations_helpers import apply_rls_on_additional_tables
+from main.migrations_helpers import enable_rls_for_table_sql
 
 table_names = (
     "auth_group_permissions",
     "auth_user_groups",
     "auth_user_user_permissions",
-    "django_migrations",
     "nurse_nurse_patients",
 )
+
+
+def enable_row_level_security(apps, schema_editor):
+    if schema_editor.connection.vendor != "postgresql":
+        return
+    for table_name in table_names:
+        for sql in enable_rls_for_table_sql(table_name):
+            schema_editor.execute(sql)
+    # The migration owner must be able to maintain Django's own history.
+    schema_editor.execute('ALTER TABLE "django_migrations" ENABLE ROW LEVEL SECURITY;')
 
 
 class Migration(migrations.Migration):
@@ -20,5 +29,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(apply_rls_on_additional_tables(table_names)),
+        migrations.RunPython(enable_row_level_security),
     ]
