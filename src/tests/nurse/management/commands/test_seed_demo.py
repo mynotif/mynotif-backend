@@ -19,6 +19,7 @@ from nurse.patient_search import normalize_patient_search
 
 pytestmark = pytest.mark.django_db
 DEMO_EMAIL = "demo@example.invalid"
+DEMO_WEB_EMAIL = "demo@example.test"
 DEMO_PASSWORD = "OrdoPro-demo-local-293"
 
 
@@ -28,6 +29,7 @@ def demo_environment(settings, monkeypatch):
     assert str(command.DEMO_DATABASE_PATH) == "/var/lib/ordopro-demo/db.sqlite3"
     settings.DEBUG = True
     monkeypatch.setenv("ORDOPRO_SEED_DEMO", "1")
+    monkeypatch.delenv("ORDOPRO_DEMO_WEB_LOGIN", raising=False)
     monkeypatch.setattr(command, "DEMO_DATABASE_PATH", connection.settings_dict["NAME"])
     return command
 
@@ -167,6 +169,99 @@ def test_demo_credentials_authenticate_and_read_private_data(demo_environment):
             (True, True): 1,
             (True, False): 2,
         }
+
+
+@pytest.mark.parametrize("legacy_volume", [False, True])
+def test_web_account_accesses_the_original_demo_dataset(
+    demo_environment, monkeypatch, legacy_volume
+):
+    if legacy_volume:
+        monkeypatch.setenv("ORDOPRO_DEMO_WEB_LOGIN", "true")
+        call_command("seed_demo")
+        assert counts() == (1, 1, 150, 600)
+        patient = Patient.objects.first()
+        patient.firstname = "Edited"
+        patient.save(update_fields=["firstname"])
+
+    monkeypatch.setenv("ORDOPRO_DEMO_WEB_LOGIN", "1")
+    call_command("seed_demo")
+
+    demo = get_user_model().objects.get(username=DEMO_EMAIL)
+    browser = get_user_model().objects.get(username=DEMO_WEB_EMAIL)
+    assert browser.email == DEMO_WEB_EMAIL
+    assert browser.is_active and not browser.is_staff and not browser.is_superuser
+    assert demo.check_password(DEMO_PASSWORD)
+    assert counts() == (2, 2, 150, 600)
+    assert set(browser.nurse.patients.values_list("pk", flat=True)) == set(
+        demo.nurse.patients.values_list("pk", flat=True)
+    )
+    if legacy_volume:
+        assert browser.nurse.patients.get(pk=patient.pk).firstname == "Edited"
+
+    client = APIClient()
+    login = client.post(
+        "/api/v2/auth/sessions/",
+        {"email": DEMO_WEB_EMAIL, "password": DEMO_PASSWORD},
+        format="json",
+    )
+    assert login.status_code == 201
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {login.data['access_token']}")
+    prescriptions = client.get("/api/v1/prescription/")
+    assert prescriptions.status_code == 200
+    assert {item["id"] for item in prescriptions.data} == set(
+        Prescription.objects.values_list("pk", flat=True)
+    )
+
+    call_command("seed_demo")
+
+    assert counts() == (2, 2, 150, 600)
+    assert browser.nurse.patients.count() == 150
+
+
+@pytest.mark.parametrize(
+    ("username", "email"),
+    [(DEMO_WEB_EMAIL, "other@example.test"), ("existing", DEMO_WEB_EMAIL.upper())],
+)
+def test_web_seed_leaves_an_existing_browser_identity_untouched(
+    demo_environment, monkeypatch, username, email
+):
+    call_command("seed_demo")
+    existing = get_user_model().objects.create_user(
+        username=username, email=email, password="Existing-password-293"
+    )
+    original_email = existing.email
+    existing_nurse = Nurse.objects.create(user=existing)
+    patient = Patient.objects.create(firstname="Existing", lastname="Patient")
+    existing_nurse.patients.add(patient)
+    monkeypatch.setenv("ORDOPRO_DEMO_WEB_LOGIN", "1")
+
+    call_command("seed_demo")
+
+    existing.refresh_from_db()
+    assert existing.email == original_email
+    assert existing.check_password("Existing-password-293")
+    assert list(existing_nurse.patients.values_list("pk", flat=True)) == [patient.pk]
+    assert counts() == (2, 2, 151, 600)
+
+
+@pytest.mark.parametrize("has_nurse", [False, True])
+def test_web_seed_does_not_share_an_unrecognized_legacy_account(
+    demo_environment, monkeypatch, has_nurse
+):
+    password = "Existing-password-293" if has_nurse else DEMO_PASSWORD
+    demo = get_user_model().objects.create_user(
+        username=DEMO_EMAIL, email=DEMO_EMAIL, password=password
+    )
+    if has_nurse:
+        patient = Patient.objects.create(firstname="Existing", lastname="Patient")
+        Nurse.objects.create(user=demo).patients.add(patient)
+    monkeypatch.setenv("ORDOPRO_DEMO_WEB_LOGIN", "1")
+
+    call_command("seed_demo")
+
+    demo.refresh_from_db()
+    assert demo.check_password(password)
+    assert counts() == (1, int(has_nurse), int(has_nurse), 0)
 
 
 def test_rerun_preserves_existing_data_and_demo_edits(demo_environment):
