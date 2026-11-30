@@ -1,0 +1,46 @@
+name: ordopro-demo
+
+services:
+  web:
+    build:
+      context: .
+      target: demo
+    ports:
+      - "127.0.0.1:8000:8000"
+    environment:
+      PRODUCTION: "0"
+      ORDOPRO_SEED_DEMO: "1"
+      SECRET_KEY: "ordopro-local-demo-only-never-use-in-production-293"
+      DATABASE_ENGINE: django.db.backends.sqlite3
+      DATABASE_NAME: /var/lib/ordopro-demo/db.sqlite3
+      DATABASE_USER: ""
+      DATABASE_PASSWORD: ""
+      DATABASE_HOST: ""
+      DATABASE_PORT: ""
+      ALLOWED_HOSTS: '["127.0.0.1", "localhost"]'
+      AWS_EC2_METADATA_DISABLED: "true"
+      AWS_ACCESS_KEY_ID: ""
+      AWS_SECRET_ACCESS_KEY: ""
+      SENTRY_DSN: ""
+      STRIPE_API_KEY: ""
+      STRIPE_WEBHOOK_SECRET: ""
+      ONESIGNAL_API_KEY: ""
+      ONESIGNAL_APP_ID: ""
+      EMAIL_HOST: localhost
+      EMAIL_PORT: "25"
+      EMAIL_HOST_USER: ""
+      EMAIL_HOST_PASSWORD: ""
+      EMAIL_USE_TLS: "0"
+      EMAIL_USE_SSL: "0"
+    volumes:
+      - demo_data:/var/lib/ordopro-demo
+    command:
+      - sh
+      - -ec
+      - |
+        /app/venv/bin/python src/manage.py migrate --noinput
+        /app/venv/bin/python src/manage.py seed_demo
+        exec /app/venv/bin/gunicorn --config /app/gunicorn.conf.py --chdir src --bind 0.0.0.0:8000 main.wsgi
+
+volumes:
+  demo_data:

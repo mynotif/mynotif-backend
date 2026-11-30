@@ -3,3 +3,10 @@ db.sqlite3
 **/__pycache__
 venv
 terraform
+
+# Never include host application configuration in any build stage.
+.env
+.env.*
+**/.env
+**/.env.*
+**/db.sqlite3

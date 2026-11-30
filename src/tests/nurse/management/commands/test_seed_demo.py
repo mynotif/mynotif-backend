@@ -1,0 +1,215 @@
+"""Behavioral contract for the opt-in, local-only demo bootstrap."""
+
+from importlib import import_module
+from unittest.mock import patch
+
+import pytest
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.core.management.base import CommandError
+from django.db import connection
+from django.db.models import Count
+from django.db.models.query import QuerySet
+from rest_framework.test import APIClient
+
+from nurse.models import Nurse, Patient, Prescription
+from nurse.patient_search import normalize_patient_search
+
+pytestmark = pytest.mark.django_db
+DEMO_EMAIL = "demo@example.invalid"
+DEMO_PASSWORD = "OrdoPro-demo-local-293"
+
+
+@pytest.fixture
+def demo_environment(settings, monkeypatch):
+    command = import_module("nurse.management.commands.seed_demo")
+    assert str(command.DEMO_DATABASE_PATH) == "/var/lib/ordopro-demo/db.sqlite3"
+    settings.DEBUG = True
+    monkeypatch.setenv("ORDOPRO_SEED_DEMO", "1")
+    monkeypatch.setattr(command, "DEMO_DATABASE_PATH", connection.settings_dict["NAME"])
+    return command
+
+
+def counts():
+    return tuple(
+        model.objects.count()
+        for model in (get_user_model(), Nurse, Patient, Prescription)
+    )
+
+
+def test_seed_creates_linked_synthetic_data_and_normal_account(demo_environment):
+    call_command("seed_demo")
+
+    user = get_user_model().objects.get(username=DEMO_EMAIL)
+    assert user.email == DEMO_EMAIL
+    assert user.is_active and not user.is_staff and not user.is_superuser
+    assert user.check_password(DEMO_PASSWORD)
+    assert user.password != DEMO_PASSWORD
+    assert not user.groups.exists() and not user.user_permissions.exists()
+    assert counts() == (1, 1, 150, 600)
+    assert user.nurse.patients.count() == 150
+    assert set(
+        Patient.objects.annotate(total=Count("prescription")).values_list(
+            "total", flat=True
+        )
+    ) == {4}
+    for patient in user.nurse.patients.all():
+        assert patient.firstname and patient.lastname and patient.city
+        for field in (
+            "phone",
+            "street",
+            "zip_code",
+            "health_card_number",
+            "ss_provider_code",
+        ):
+            assert not getattr(patient, field)
+        for field in ("firstname", "lastname", "city", "phone"):
+            assert getattr(patient, f"search_{field}") == normalize_patient_search(
+                getattr(patient, field)
+            )
+    for prescription in Prescription.objects.all():
+        assert prescription.prescribing_doctor
+        assert not prescription.email_doctor and not prescription.photo_prescription
+        assert prescription.start_date <= prescription.end_date
+    assert not user.nurse.phone and not user.nurse.address
+
+
+def test_seed_performs_no_network_calls(demo_environment):
+    with (
+        patch(
+            "socket.create_connection", side_effect=AssertionError("Network forbidden")
+        ) as create_connection,
+        patch(
+            "socket.socket.connect", side_effect=AssertionError("Network forbidden")
+        ) as connect,
+    ):
+        call_command("seed_demo")
+    create_connection.assert_not_called()
+    connect.assert_not_called()
+    assert counts() == (1, 1, 150, 600)
+
+
+def test_demo_credentials_authenticate_and_read_private_data(demo_environment):
+    call_command("seed_demo")
+    client = APIClient()
+    response = client.post(
+        "/api/v2/auth/sessions/",
+        {"email": DEMO_EMAIL, "password": DEMO_PASSWORD},
+        format="json",
+    )
+    assert response.status_code == 201
+    client.credentials(HTTP_AUTHORIZATION=f"Bearer {response.data['access_token']}")
+    patients = client.get("/api/v2/patients/?page_size=100")
+    assert patients.status_code == 200
+    assert patients.data["count"] == 150
+    second_page = client.get("/api/v2/patients/?page_size=100&page=2")
+    assert second_page.status_code == 200
+    ids = {
+        item["id"] for item in patients.data["results"] + second_page.data["results"]
+    }
+    assert ids == set(Patient.objects.values_list("pk", flat=True))
+    patient_id = min(ids)
+    prescriptions = client.get(f"/api/v2/patients/{patient_id}/prescriptions/")
+    assert prescriptions.status_code == 200
+    assert prescriptions.data["count"] == 4
+
+
+def test_rerun_preserves_existing_data_and_demo_edits(demo_environment):
+    outsider = get_user_model().objects.create_user(username="existing@example.invalid")
+    nurse = Nurse.objects.create(user=outsider)
+    patient = Patient.objects.create(firstname="Existing", lastname="Patient")
+    nurse.patients.add(patient)
+    call_command("seed_demo")
+    demo = get_user_model().objects.get(username=DEMO_EMAIL)
+    demo.set_password("Edited-demo-password-293")
+    demo.save()
+    edited_patient = demo.nurse.patients.first()
+    edited_patient.firstname = "Edited"
+    edited_patient.save()
+    prescription = Prescription.objects.filter(patient=edited_patient).first()
+    prescription.prescribing_doctor = "Edited doctor"
+    prescription.save()
+    before = {
+        model: list(model.objects.order_by("pk").values())
+        for model in (
+            get_user_model(),
+            Nurse,
+            Patient,
+            Prescription,
+            Nurse.patients.through,
+        )
+    }
+
+    call_command("seed_demo")
+
+    assert counts() == (2, 2, 151, 600)
+    for model, rows in before.items():
+        assert list(model.objects.order_by("pk").values()) == rows
+
+
+def test_existing_reserved_account_is_never_overwritten(demo_environment):
+    user = get_user_model().objects.create_user(
+        username=DEMO_EMAIL, email=DEMO_EMAIL, password="Existing-password-293"
+    )
+    original = dict(get_user_model().objects.values().get(pk=user.pk))
+
+    call_command("seed_demo")
+
+    assert counts() == (1, 0, 0, 0)
+    assert get_user_model().objects.values().get(pk=user.pk) == original
+
+
+@pytest.mark.parametrize("opt_in", [None, "", "0", "true"])
+def test_seed_requires_exact_opt_in_before_writing(
+    demo_environment, monkeypatch, opt_in
+):
+    if opt_in is None:
+        monkeypatch.delenv("ORDOPRO_SEED_DEMO")
+    else:
+        monkeypatch.setenv("ORDOPRO_SEED_DEMO", opt_in)
+    with pytest.raises(CommandError):
+        call_command("seed_demo")
+    assert counts() == (0, 0, 0, 0)
+
+
+def test_seed_refuses_debug_disabled_before_writing(demo_environment, settings):
+    settings.DEBUG = False
+    with pytest.raises(CommandError):
+        call_command("seed_demo")
+    assert counts() == (0, 0, 0, 0)
+
+
+@pytest.mark.parametrize(
+    ("key", "value"),
+    [
+        ("ENGINE", "django.db.backends.postgresql"),
+        ("NAME", "/tmp/not-the-demo.sqlite3"),
+    ],
+)
+def test_seed_refuses_other_databases_before_writing(
+    demo_environment, monkeypatch, key, value
+):
+    with monkeypatch.context() as database_patch:
+        database_patch.setitem(connection.settings_dict, key, value)
+        with pytest.raises(CommandError):
+            call_command("seed_demo")
+    assert counts() == (0, 0, 0, 0)
+
+
+def test_seed_rolls_back_all_rows_if_prescription_insert_fails(
+    demo_environment, monkeypatch
+):
+    original_insert = QuerySet._insert
+
+    def fail_prescription_insert(queryset, *args, **kwargs):
+        if queryset.model is Prescription:
+            assert Patient.objects.count() == 150
+            raise RuntimeError("Synthetic prescription insert failure")
+        return original_insert(queryset, *args, **kwargs)
+
+    monkeypatch.setattr(QuerySet, "_insert", fail_prescription_insert)
+    with pytest.raises(
+        (RuntimeError, CommandError), match="Synthetic prescription insert failure"
+    ):
+        call_command("seed_demo")
+    assert counts() == (0, 0, 0, 0)
