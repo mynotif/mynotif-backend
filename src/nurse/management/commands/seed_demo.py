@@ -28,6 +28,18 @@ def require_demo_database():
         raise CommandError("Demo seeding requires the dedicated local SQLite database.")
 
 
+def demo_patient_details(fake, index):
+    """Return five demo-only fields; index is the patient's 1-based position."""
+    # Zero prefixes deliberately exclude routable numbers and valid health IDs.
+    return {
+        "street": fake.street_address()[:30],
+        "zip_code": fake.postcode(),
+        "phone": f"0000000{index:03d}",
+        "health_card_number": f"00{index:013d}",
+        "ss_provider_code": f"000000{index:03d}",
+    }
+
+
 def create_demo_data():
     # Faker is intentionally optional in the default production image.
     from faker import Faker
@@ -48,8 +60,9 @@ def create_demo_data():
                 lastname=fake.last_name()[:30],
                 city=fake.city()[:300],
                 birthday=fake.date_of_birth(minimum_age=18, maximum_age=95),
+                **demo_patient_details(fake, index),
             )
-            for _ in range(PATIENT_COUNT)
+            for index in range(1, PATIENT_COUNT + 1)
         ]
     )
     nurse.patients.add(*patients)

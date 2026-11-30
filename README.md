@@ -149,10 +149,13 @@ curl -sS 'http://127.0.0.1:8000/api/v2/patients/?page_size=100' \
 
 La seconde page utilise `page=2`. Les quatre ordonnances d’un patient sont
 accessibles avec le même en-tête sur
-`/api/v2/patients/<id>/prescriptions/`. Les noms et villes sont fictifs ; les
-champs de contact, identifiants de santé et fichiers sont vides. Aucune
-intégration, messagerie ou tâche d’envoi ne démarre. Les limites de création du
-compte gratuit restent applicables aux opérations manuelles.
+`/api/v2/patients/<id>/prescriptions/`. Les noms, villes, rues et codes postaux
+sont fictifs, générés avec Faker `fr_FR`.
+Les téléphones numériques commencent par `0000000`, les identifiants de santé
+par `00` (15 chiffres) et les codes de caisse par `000000` (9 chiffres) :
+ces valeurs uniques sont volontairement inutilisables. Les fichiers restent
+vides. Aucune intégration, messagerie ou tâche d’envoi ne démarre. Les limites de
+création du compte gratuit restent applicables aux opérations manuelles.
 
 À l’initialisation, chaque patient a une ordonnance expirée depuis 14 jours, une
 qui expire dans 3 jours et deux valides encore 45 et 120 jours. Ces dates sont

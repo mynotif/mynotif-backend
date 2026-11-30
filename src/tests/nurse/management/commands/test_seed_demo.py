@@ -1,8 +1,9 @@
 """Behavioral contract for the opt-in, local-only demo bootstrap."""
 
+import re
 from collections import Counter, defaultdict
 from importlib import import_module
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -56,23 +57,48 @@ def test_seed_creates_linked_synthetic_data_and_normal_account(demo_environment)
     ) == {4}
     for patient in user.nurse.patients.all():
         assert patient.firstname and patient.lastname and patient.city
-        for field in (
-            "phone",
-            "street",
-            "zip_code",
-            "health_card_number",
-            "ss_provider_code",
-        ):
-            assert not getattr(patient, field)
+        assert patient.birthday is not None
+        assert patient.street and len(patient.street) <= 30
+        assert re.fullmatch(r"[0-9]{5}", patient.zip_code)
+        assert re.fullmatch(r"0000000[0-9]{3}", patient.phone)
+        assert re.fullmatch(r"00[0-9]{13}", patient.health_card_number)
+        assert re.fullmatch(r"000000[0-9]{3}", patient.ss_provider_code)
         for field in ("firstname", "lastname", "city", "phone"):
             assert getattr(patient, f"search_{field}") == normalize_patient_search(
                 getattr(patient, field)
             )
+    for field in ("phone", "health_card_number", "ss_provider_code"):
+        assert len(set(user.nurse.patients.values_list(field, flat=True))) == 150
     for prescription in Prescription.objects.all():
         assert prescription.prescribing_doctor
         assert not prescription.email_doctor and not prescription.photo_prescription
         assert prescription.start_date <= prescription.end_date
     assert not user.nurse.phone and not user.nurse.address
+
+
+@pytest.mark.parametrize(
+    ("index", "phone", "health_card_number", "ss_provider_code"),
+    [
+        (1, "0000000001", "000000000000001", "000000001"),
+        (150, "0000000150", "000000000000150", "000000150"),
+    ],
+)
+def test_patient_details_only_supply_five_synthetic_fields(
+    demo_environment, index, phone, health_card_number, ss_provider_code
+):
+    fake = Mock()
+    fake.street_address.return_value = "12 rue de la Démonstration très longue"
+    fake.postcode.return_value = "75001"
+
+    assert demo_environment.demo_patient_details(fake, index) == {
+        "street": "12 rue de la Démonstration trè",
+        "zip_code": "75001",
+        "phone": phone,
+        "health_card_number": health_card_number,
+        "ss_provider_code": ss_provider_code,
+    }
+    fake.street_address.assert_called_once_with()
+    fake.postcode.assert_called_once_with()
 
 
 def test_seed_performs_no_network_calls(demo_environment):
@@ -110,6 +136,18 @@ def test_demo_credentials_authenticate_and_read_private_data(demo_environment):
     }
     assert ids == set(Patient.objects.values_list("pk", flat=True))
     patient_id = min(ids)
+    patient = Patient.objects.get(pk=patient_id)
+    detail = client.get(f"/api/v1/patient/{patient_id}/")
+    assert detail.status_code == 200
+    for field in (
+        "street",
+        "zip_code",
+        "phone",
+        "health_card_number",
+        "ss_provider_code",
+    ):
+        assert detail.data[field] == getattr(patient, field)
+    assert detail.data["birthday"] == patient.birthday.isoformat()
     prescriptions = client.get(f"/api/v2/patients/{patient_id}/prescriptions/")
     assert prescriptions.status_code == 200
     assert prescriptions.data["count"] == 4
