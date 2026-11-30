@@ -1,0 +1,16 @@
+{
+	admin off
+}
+
+:8080 {
+	handle /api/* {
+		reverse_proxy web:8000
+	}
+
+	handle {
+		header Content-Security-Policy "default-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'"
+		root * /srv
+		try_files {path} /index.html
+		file_server
+	}
+}

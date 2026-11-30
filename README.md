@@ -120,6 +120,59 @@ make docker/run
 
 ## Démonstration Docker locale
 
+### Lancer l’application web
+
+Avec Docker Compose v2 et les deux dépôts côte à côte, préparer le frontend dans
+un checkout de `mynotif_frontend` sans configuration de production. Utiliser les
+versions Node.js et npm indiquées par son `package.json`. Pour le checkout avec
+`package-lock.json`, exécuter ces commandes depuis la racine de `Mynotif_backend`.
+
+```sh
+(
+  set -e
+  cd ../mynotif_frontend
+  npm ci
+  REACT_APP_BACKEND_URL='' REACT_APP_NOTIFICATIONS_DISABLED=true npm run build
+)
+```
+
+Le profil web sert ce build et relaie l’API sur la même origine. Si le frontend
+est installé ailleurs, définir `ORDOPRO_DEMO_FRONTEND_BUILD` sur le chemin absolu
+d’un dossier `build` préparé avec les mêmes variables. Depuis `Mynotif_backend`,
+lancer les services.
+
+```sh
+ordopro_demo() {
+  docker compose --env-file /dev/null \
+    -f docker-compose.demo.yml -f docker-compose.demo.web.yml "$@"
+}
+ordopro_demo up --build -d
+ordopro_demo ps
+```
+
+Ouvrir la [page de connexion OrdoPro](http://127.0.0.1:18748/login).
+
+- E-mail `demo@example.test`
+- Mot de passe `OrdoPro-demo-local-293`
+
+Le premier lancement du profil web donne à ce compte accès aux patients de
+démo déjà présents dans le volume si le compte API utilise encore ses
+identifiants de démo initiaux. Depuis l’accueil, ouvrir **Patients** pour
+consulter une fiche ou **Ordonnances** pour tester les filtres **Expiré**,
+**Expire bientôt** et **Valide**. L’identifiant d’une fiche figure à la fin de
+son URL. Par exemple, `/patients/1` correspond au patient d’identifiant `1`.
+
+Réutiliser la fonction `ordopro_demo` dans le même terminal.
+
+| Action                  | Commande                                   |
+| ----------------------- | ------------------------------------------ |
+| Redémarrer              | `ordopro_demo restart web frontend`        |
+| Consulter les journaux  | `ordopro_demo logs --tail=50 web frontend` |
+| Arrêter                 | `ordopro_demo stop`                        |
+| Relancer après un arrêt | `ordopro_demo up -d`                       |
+
+### Lancer l’API seule
+
 Depuis un checkout, Docker avec Compose v2 suffit. Cette commande construit
 l’image démo, applique les migrations, initialise 150 patients (noms et villes
 Faker `fr_FR`) et 600 ordonnances synthétiques, puis démarre le serveur :
@@ -147,10 +200,13 @@ curl -sS 'http://127.0.0.1:8000/api/v2/patients/?page_size=100' \
   -H "Authorization: Bearer $DEMO_ACCESS_TOKEN"
 ```
 
-La seconde page utilise `page=2`. Les quatre ordonnances d’un patient sont
-accessibles avec le même en-tête sur
-`/api/v2/patients/<id>/prescriptions/`. Les noms, villes, rues et codes postaux
-sont fictifs, générés avec Faker `fr_FR`.
+La seconde page utilise `page=2`. Repérer le champ `id` dans un résultat et
+l’utiliser dans `/api/v2/patients/<id>/prescriptions/` avec le même en-tête
+pour consulter les quatre ordonnances associées.
+
+### Données et persistance
+
+Les noms, villes, rues et codes postaux sont générés avec Faker `fr_FR`.
 Les téléphones numériques commencent par `0000000`, les identifiants de santé
 par `00` (15 chiffres) et les codes de caisse par `000000` (9 chiffres) :
 ces valeurs uniques sont volontairement inutilisables. Les fichiers restent
@@ -161,23 +217,20 @@ création du compte gratuit restent applicables aux opérations manuelles.
 qui expire dans 3 jours et deux valides encore 45 et 120 jours. Ces dates sont
 conservées au fil des redémarrages et les statuts évoluent avec le temps.
 
-Le projet Compose `ordopro-demo` publie uniquement le port loopback 8000, utilise
-le bridge Compose par défaut et son volume nommé `ordopro-demo_demo_data`. Aucun `.env`
-applicatif ni montage de dossier hôte n’est utilisé ; `--env-file /dev/null`
-évite aussi le chargement implicite du `.env` par Compose. L’environnement du
-service est explicite et les fichiers `.env` sont exclus de l’image. N’y charger
-que des données fictives : le mode DEBUG et les identifiants connus sont réservés
-à cet usage local.
+Le projet Compose `ordopro-demo` conserve les données dans le volume
+`ordopro-demo_demo_data`. L’API écoute sur la boucle locale au port 8000 et le
+profil web au port 18748. L’option `--env-file /dev/null` désactive le chargement
+implicite du `.env` par Compose. Le mode DEBUG et les comptes de démonstration
+sont réservés aux données fictives locales.
 
 Un redémarrage conserve le volume, les identifiants des lignes et les éditions.
-Le compte réservé existant provoque un chargement ignoré, sans remise à zéro ni
-réparation automatique d’un jeu modifié. Une erreur de migration ou de chargement
-arrête le démarrage avant Gunicorn ; le chargement est transactionnel.
+Un volume déjà initialisé conserve ses comptes et son jeu de données.
+Une erreur de migration ou de chargement arrête le démarrage avant Gunicorn.
+Le chargement est transactionnel.
 
-```sh
-docker compose --env-file /dev/null -f docker-compose.demo.yml logs web
-docker compose --env-file /dev/null -f docker-compose.demo.yml down
-```
+Pour gérer l’API seule, reprendre le préfixe
+`docker compose --env-file /dev/null -f docker-compose.demo.yml` avec
+`restart web`, `logs --tail=50 web` ou `stop web` selon l’opération.
 
 `down` conserve le volume pour le prochain démarrage. Pour supprimer
 explicitement toutes les données de cette démo et repartir à vide, utiliser
