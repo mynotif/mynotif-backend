@@ -248,6 +248,20 @@ Deployment:
 AWS_PROFILE=<aws_profile> make devops/terraform/plan
 ```
 
+### Retrait de l’environnement AWS historique
+
+- Conserver l’App Runner historique et ses dépendances jusqu’à la validation
+  de la recette publique de l’API ECS et la fin de la fenêtre de retour arrière.
+  [Bascule et recette ECS (#301)](https://github.com/mynotif/mynotif-backend/issues/301)
+- Conserver l’ancienne zone Route 53 et ses enregistrements pendant au moins
+  48 heures après la mise à jour des serveurs de noms du domaine et jusqu’à la
+  vérification de la convergence DNS.
+  [Guide de migration Route 53](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/hosted-zones-migrating.html#hosted-zones-migrating-delete-old-hosted-zone)
+- Avant tout retrait, vérifier l’inventaire des ressources et de leurs
+  dépendances, ainsi que la possibilité de restaurer les sauvegardes des
+  données. Obtenir l’accord explicite du responsable de l’exploitation avant
+  de donner le feu vert à l’ancien opérateur.
+
 ## Learn More
 
 You can learn more in the api rest framework(https://www.django-rest-framework.org/)
