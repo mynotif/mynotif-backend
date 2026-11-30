@@ -118,6 +118,68 @@ make docker/build
 make docker/run
 ```
 
+## Démonstration Docker locale
+
+Depuis un checkout, Docker avec Compose v2 suffit. Cette commande construit
+l’image démo, applique les migrations, initialise 150 patients (noms et villes
+Faker `fr_FR`) et 600 ordonnances synthétiques, puis démarre le serveur :
+
+```sh
+docker compose --env-file /dev/null -f docker-compose.demo.yml up --build -d
+```
+
+L’API est disponible sur <http://127.0.0.1:8000/swagger/>. Le compte de démo est
+`demo@example.invalid`, mot de passe `OrdoPro-demo-local-293`. C’est un compte
+normal sans droits administrateur. Les patients et les ordonnances utilisent
+les routes privées existantes. Pour obtenir un jeton Bearer :
+
+```sh
+curl -sS -X POST http://127.0.0.1:8000/api/v2/auth/sessions/ \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"demo@example.invalid","password":"OrdoPro-demo-local-293"}'
+```
+
+Copier `access_token` dans la variable suivante pour consulter les patients :
+
+```sh
+DEMO_ACCESS_TOKEN='<access_token>'
+curl -sS 'http://127.0.0.1:8000/api/v2/patients/?page_size=100' \
+  -H "Authorization: Bearer $DEMO_ACCESS_TOKEN"
+```
+
+La seconde page utilise `page=2`. Les quatre ordonnances d’un patient sont
+accessibles avec le même en-tête sur
+`/api/v2/patients/<id>/prescriptions/`. Les noms et villes sont fictifs ; les
+champs de contact, identifiants de santé et fichiers sont vides. Aucune
+intégration, messagerie ou tâche d’envoi ne démarre. Les limites de création du
+compte gratuit restent applicables aux opérations manuelles.
+
+Le projet Compose `ordopro-demo` publie uniquement le port loopback 8000, utilise
+le bridge Compose par défaut et son volume nommé `ordopro-demo_demo_data`. Aucun `.env`
+applicatif ni montage de dossier hôte n’est utilisé ; `--env-file /dev/null`
+évite aussi le chargement implicite du `.env` par Compose. L’environnement du
+service est explicite et les fichiers `.env` sont exclus de l’image. N’y charger
+que des données fictives : le mode DEBUG et les identifiants connus sont réservés
+à cet usage local.
+
+Un redémarrage conserve le volume, les identifiants des lignes et les éditions.
+Le compte réservé existant provoque un chargement ignoré, sans remise à zéro ni
+réparation automatique d’un jeu modifié. Une erreur de migration ou de chargement
+arrête le démarrage avant Gunicorn ; le chargement est transactionnel.
+
+```sh
+docker compose --env-file /dev/null -f docker-compose.demo.yml logs web
+docker compose --env-file /dev/null -f docker-compose.demo.yml down
+```
+
+`down` conserve le volume pour le prochain démarrage. Pour supprimer
+explicitement toutes les données de cette démo et repartir à vide, utiliser
+`docker compose --env-file /dev/null -f docker-compose.demo.yml down --volumes`.
+La commande `seed_demo` refuse l’exécution sans `ORDOPRO_SEED_DEMO=1`, sans DEBUG,
+ou hors de la base SQLite dédiée `/var/lib/ordopro-demo/db.sqlite3`. Faker est
+installé uniquement dans le stage Docker `demo` et les dépendances de test ;
+l’image construite par défaut conserve sa commande habituelle.
+
 ## Terraform
 
 Deployment:

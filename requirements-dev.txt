@@ -104,6 +104,8 @@ drf-spectacular==0.28.0
     # via
     #   -c requirements.txt
     #   mynotif
+faker==38.2.0
+    # via -r requirements-demo.txt
 fancycompleter==0.11.1
     # via pdbpp
 flake8==7.4.1
@@ -307,6 +309,10 @@ typing-extensions==4.12.2
     # via
     #   -c requirements.txt
     #   stripe
+tzdata==2026.6
+    # via
+    #   -r requirements-demo.txt
+    #   faker
 uritemplate==4.1.1
     # via
     #   -c requirements.txt
