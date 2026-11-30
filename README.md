@@ -154,6 +154,10 @@ champs de contact, identifiants de santé et fichiers sont vides. Aucune
 intégration, messagerie ou tâche d’envoi ne démarre. Les limites de création du
 compte gratuit restent applicables aux opérations manuelles.
 
+À l’initialisation, chaque patient a une ordonnance expirée depuis 14 jours, une
+qui expire dans 3 jours et deux valides encore 45 et 120 jours. Ces dates sont
+conservées au fil des redémarrages et les statuts évoluent avec le temps.
+
 Le projet Compose `ordopro-demo` publie uniquement le port loopback 8000, utilise
 le bridge Compose par défaut et son volume nommé `ordopro-demo_demo_data`. Aucun `.env`
 applicatif ni montage de dossier hôte n’est utilisé ; `--env-file /dev/null`

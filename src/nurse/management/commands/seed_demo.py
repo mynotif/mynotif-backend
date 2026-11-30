@@ -15,7 +15,7 @@ DEMO_DATABASE_PATH = "/var/lib/ordopro-demo/db.sqlite3"
 DEMO_EMAIL = "demo@example.invalid"
 DEMO_PASSWORD = "OrdoPro-demo-local-293"
 PATIENT_COUNT = 150
-PRESCRIPTIONS_PER_PATIENT = 4
+PRESCRIPTION_END_DAY_OFFSETS = (-14, 3, 45, 120)
 
 
 def require_demo_database():
@@ -60,10 +60,10 @@ def create_demo_data():
                 patient=patient,
                 prescribing_doctor=f"Dr Démonstration {index + 1}",
                 start_date=today - timedelta(days=30 * (index + 1)),
-                end_date=today + timedelta(days=30 * (index + 1)),
+                end_date=today + timedelta(days=end_day_offset),
             )
             for patient in patients
-            for index in range(PRESCRIPTIONS_PER_PATIENT)
+            for index, end_day_offset in enumerate(PRESCRIPTION_END_DAY_OFFSETS)
         ]
     )
 

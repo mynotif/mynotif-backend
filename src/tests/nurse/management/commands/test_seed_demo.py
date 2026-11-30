@@ -1,5 +1,6 @@
 """Behavioral contract for the opt-in, local-only demo bootstrap."""
 
+from collections import Counter, defaultdict
 from importlib import import_module
 from unittest.mock import patch
 
@@ -112,6 +113,22 @@ def test_demo_credentials_authenticate_and_read_private_data(demo_environment):
     prescriptions = client.get(f"/api/v2/patients/{patient_id}/prescriptions/")
     assert prescriptions.status_code == 200
     assert prescriptions.data["count"] == 4
+
+    # The browser's filters use these two flags returned by the existing v1 list.
+    prescription_list = client.get("/api/v1/prescription/")
+    assert prescription_list.status_code == 200
+    status_counts_by_patient = defaultdict(Counter)
+    for item in prescription_list.data:
+        status = (item["is_valid"], item["expiring_soon"])
+        status_counts_by_patient[item["patient"]][status] += 1
+
+    assert status_counts_by_patient.keys() == ids
+    for counts_by_status in status_counts_by_patient.values():
+        assert counts_by_status == {
+            (False, False): 1,
+            (True, True): 1,
+            (True, False): 2,
+        }
 
 
 def test_rerun_preserves_existing_data_and_demo_edits(demo_environment):
